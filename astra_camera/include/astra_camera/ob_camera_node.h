@@ -41,6 +41,7 @@
 #include "astra_camera_msgs/srv/set_int32.hpp"
 
 #include "constants.h"
+#include "software_registration.h"
 #include "utils.h"
 #include "uvc_camera_driver.h"
 #include "dynamic_params.h"
@@ -55,7 +56,8 @@ class OBCameraNode {
   OBCameraNode() = delete;
 
   OBCameraNode(rclcpp::Node* node, std::shared_ptr<openni::Device> device,
-               std::shared_ptr<Parameters> parameters, bool use_uvc_camera);
+               std::shared_ptr<Parameters> parameters, bool use_uvc_camera,
+               std::shared_ptr<SoftwareRegistration> registration = nullptr);
 
   ~OBCameraNode();
 
@@ -190,6 +192,7 @@ class OBCameraNode {
   std::shared_ptr<UVCCameraDriver> uvc_camera_driver_ = nullptr;
   rclcpp::Logger logger_;
   bool use_uvc_camera_ = false;
+  std::shared_ptr<SoftwareRegistration> registration_;
   openni::DeviceInfo device_info_{};
   std::string camera_name_ = "camera";
   std::atomic_bool is_running_{false};

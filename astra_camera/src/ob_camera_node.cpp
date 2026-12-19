@@ -33,12 +33,14 @@ void OBCameraNode::init() {
 }
 
 OBCameraNode::OBCameraNode(rclcpp::Node* node, std::shared_ptr<openni::Device> device,
-                           std::shared_ptr<Parameters> parameters, bool use_uvc_camera)
+                           std::shared_ptr<Parameters> parameters, bool use_uvc_camera,
+                           std::shared_ptr<SoftwareRegistration> registration)
     : node_(node),
       device_(std::move(device)),
       parameters_(std::move(parameters)),
       logger_(node->get_logger()),
-      use_uvc_camera_(use_uvc_camera) {
+      use_uvc_camera_(use_uvc_camera),
+      registration_(std::move(registration)) {
   init();
 }
 
@@ -366,6 +368,10 @@ void OBCameraNode::getParameters() {
 
 void OBCameraNode::setupTopics() {
   getParameters();
+  if (registration_ && (depth_registration_ || depth_scale_ != 1 ||
+                        !enable_stream_[DEPTH] || !enable_stream_[COLOR])) {
+    throw std::invalid_argument("Software registration requires native unregistered depth and color");
+  }
   setupDevices();
   setupCameraCtrlServices();
   setupPublishers();
@@ -551,6 +557,7 @@ void OBCameraNode::onNewFrameCallback(const openni::VideoFrameRef& frame,
       depth_registration_ ? depth_aligned_frame_id_[stream_index] : optical_frame_id_[stream_index];
 
   camera_info_publisher->publish(camera_info);
+  if (registration_ && stream_index == DEPTH) registration_->submit(image_msg, camera_info);
 }
 
 void OBCameraNode::setDepthColorSync(bool data) {

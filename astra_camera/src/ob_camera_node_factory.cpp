@@ -67,6 +67,10 @@ void OBCameraNodeFactory::init() {
   }
   parameters_ = std::make_shared<Parameters>(this);
   use_uvc_camera_ = declare_parameter<bool>("use_uvc_camera", false);
+  if (declare_parameter<bool>("software_registration", false)) {
+    if (!use_uvc_camera_) throw std::invalid_argument("Software registration requires UVC");
+    registration_ = std::make_shared<SoftwareRegistration>(*this);
+  }
   serial_number_ = declare_parameter<std::string>("serial_number", "");
   device_num_ = declare_parameter<int>("device_num", 1);
   connection_delay_ = declare_parameter<int>("connection_delay", 100);
@@ -93,7 +97,7 @@ void OBCameraNodeFactory::startDevice(const std::shared_ptr<openni::Device>& dev
   }
   CHECK_NOTNULL(device_);
   CHECK_NOTNULL(parameters_);
-  ob_camera_node_ = std::make_unique<OBCameraNode>(this, device_, parameters_, use_uvc_camera_);
+  ob_camera_node_ = std::make_unique<OBCameraNode>(this, device_, parameters_, use_uvc_camera_, registration_);
   device_connected_ = true;
   RCLCPP_INFO_STREAM(logger_, "device " << serial_number_ << " started.");
 }

@@ -51,6 +51,7 @@ class OBCameraNodeFactory : public rclcpp::Node {
  private:
   rclcpp::Logger logger_;
   std::atomic_bool is_alive_{false};
+  std::shared_ptr<SoftwareRegistration> registration_;
   std::unique_ptr<OBCameraNode> ob_camera_node_ = nullptr;
   std::shared_ptr<openni::Device> device_ = nullptr;
   std::shared_ptr<Parameters> parameters_ = nullptr;

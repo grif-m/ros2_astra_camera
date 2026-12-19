@@ -1,0 +1,15 @@
+# Pixel on the raw color image, potentially scaled for display.
+uint32 u
+uint32 v
+uint32 image_width
+uint32 image_height
+uint32 search_radius
+---
+bool success
+string message
+uint32 depth_u
+uint32 depth_v
+# Native depth grid, corrected optical Z in meters. Zero means unknown.
+sensor_msgs/Image depth
+sensor_msgs/CameraInfo depth_info
+sensor_msgs/CameraInfo color_info

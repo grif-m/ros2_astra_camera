@@ -2,6 +2,12 @@
     <!-- unique camera name-->
     <arg name="camera_name" default="camera"/>
     <!-- Hardware depth registration -->
+    <arg name="software_registration" default="false"/>
+    <arg name="registration_rate" default="5.0"/>
+    <arg name="inverse_depth_scale" default="1.0"/>
+    <arg name="inverse_depth_offset" default="0.0"/>
+    <arg name="uvc_offset_x_px" default="0.0"/>
+    <arg name="uvc_offset_y_px" default="0.0"/>
     <arg name="depth_registration" default="false"/>
     <arg name="serial_number" default=""/>
     <arg name="device_num" default="1"/>
@@ -61,6 +67,12 @@
         <push-ros-namespace namespace="$(var camera_name)"/>
         <node name="camera" pkg="astra_camera" exec="astra_camera_node" output="screen">
             <param name="camera_name" value="$(var camera_name)"/>
+            <param name="software_registration" value="$(var software_registration)"/>
+            <param name="registration_rate" value="$(var registration_rate)"/>
+            <param name="inverse_depth_scale" value="$(var inverse_depth_scale)"/>
+            <param name="inverse_depth_offset" value="$(var inverse_depth_offset)"/>
+            <param name="uvc_offset_x_px" value="$(var uvc_offset_x_px)"/>
+            <param name="uvc_offset_y_px" value="$(var uvc_offset_y_px)"/>
             <param name="depth_registration" value="$(var depth_registration)"/>
             <param name="serial_number" value="$(var serial_number)"/>
             <param name="device_num" value="$(var device_num)"/>

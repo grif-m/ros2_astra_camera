@@ -3,6 +3,7 @@
     <arg name="camera_name" default="camera"/>
     <!-- Hardware depth registration -->
     <arg name="software_registration" default="false"/>
+    <arg name="corrected_depth_rate" default="0.0"/>
     <arg name="registration_rate" default="5.0"/>
     <arg name="inverse_depth_scale" default="1.0"/>
     <arg name="inverse_depth_offset" default="0.0"/>
@@ -68,6 +69,7 @@
         <node name="camera" pkg="astra_camera" exec="astra_camera_node" output="screen">
             <param name="camera_name" value="$(var camera_name)"/>
             <param name="software_registration" value="$(var software_registration)"/>
+            <param name="corrected_depth_rate" value="$(var corrected_depth_rate)"/>
             <param name="registration_rate" value="$(var registration_rate)"/>
             <param name="inverse_depth_scale" value="$(var inverse_depth_scale)"/>
             <param name="inverse_depth_offset" value="$(var inverse_depth_offset)"/>

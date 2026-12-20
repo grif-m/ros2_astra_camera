@@ -11,6 +11,7 @@
 
 #include <astra_camera_msgs/srv/get_registered_depth.hpp>
 #include <opencv2/calib3d.hpp>
+#include <opencv2/imgproc.hpp>
 #include <rclcpp/rclcpp.hpp>
 #include <sensor_msgs/msg/point_cloud2.hpp>
 #include <sensor_msgs/point_cloud2_iterator.hpp>
@@ -51,12 +52,39 @@ struct SoftwareRegistration::Impl {
   explicit Impl(rclcpp::Node& n)
       : node(n), buffer(n.get_clock()), listener(buffer, &n, false) {
     const double hz = n.declare_parameter<double>("registration_rate", 5.);
-    scale = n.declare_parameter<double>("inverse_depth_scale", 1.);
-    offset = n.declare_parameter<double>("inverse_depth_offset", 0.);
+    const double corrected_hz = n.declare_parameter<double>("corrected_depth_rate", 0.);
+    const float scale = n.declare_parameter<double>("inverse_depth_scale", 1.);
+    const float offset = n.declare_parameter<double>("inverse_depth_offset", 0.);
     dx = n.declare_parameter<double>("uvc_offset_x_px", 0.);
     dy = n.declare_parameter<double>("uvc_offset_y_px", 0.);
-    if (!(hz > 0 && hz <= 60 && scale > 0 && scale + 2.7 * offset > 0))
+    if (!(hz > 0 && hz <= 60 && corrected_hz >= 0 && corrected_hz <= 60 && scale > 0 && scale + 2.7 * offset > 0))
       throw std::invalid_argument("Invalid software registration parameters");
+    for (size_t mm = 0; mm < range.size(); ++mm) {
+      const float m = mm * .001f;
+      const float weight = std::clamp((m - .80f) / .30f, 0.f, 1.f);
+      range[mm] = m / (1.f + weight * (scale + offset * std::min(m, 2.70f) - 1.f));
+    }
+    // Keep hardware on its steady clock. In Gazebo the output cadence
+    // must follow /clock even when rendering runs slower than real time.
+    auto output_timer = [&n](double rate, auto callback) -> rclcpp::TimerBase::SharedPtr {
+      const auto period = std::chrono::duration<double>(1. / rate);
+      if (n.get_parameter("use_sim_time").as_bool()) return n.create_timer(period, callback);
+      return n.create_wall_timer(period, callback);
+    };
+    if (corrected_hz > 0) {
+      corrected = n.create_publisher<Image>("depth_corrected/image_raw", 1);
+      corrected_info = n.create_publisher<Info>("depth_corrected/camera_info", 1);
+      rectified = n.create_publisher<Image>("depth_corrected/image_rect", 1);
+      rectified_info = n.create_publisher<Info>("depth_corrected/camera_info_rect", 1);
+      corrected_timer = output_timer(corrected_hz,
+          [this] {
+            try {
+              publishCorrected();
+            } catch (const std::exception& e) {
+              RCLCPP_WARN_THROTTLE(node.get_logger(), *node.get_clock(), 5000, "%s", e.what());
+            }
+          });
+    }
     // UVC owns the actual calibration manager, separate from the OpenNI device.
     color_sub = n.create_subscription<Info>("color/camera_info", rclcpp::SensorDataQoS(),
         [this](Info::ConstSharedPtr msg) {
@@ -76,7 +104,7 @@ struct SoftwareRegistration::Impl {
             res->message = e.what();
           }
         });
-    timer = n.create_wall_timer(std::chrono::duration<double>(1. / hz), [this] {
+    timer = output_timer(hz, [this] {
       const bool image = aligned->get_subscription_count();
       const bool points = cloud->get_subscription_count();
       if (!image && !points && !calibration->get_subscription_count()) return;
@@ -103,9 +131,9 @@ struct SoftwareRegistration::Impl {
     cv::undistortPoints(pixels, rays, cv::Matx33d(info.k.data()), info.d);
   }
 
-  void project() {
-    // All reads of the projection buffers are in the same mutually exclusive
-    // callback group. The capture thread only replaces the latest input.
+  // Projection, navigation and service callbacks share the default mutually
+  // exclusive group. Capture only replaces the input under a short lock.
+  void prepareDepth() {
     Image::ConstSharedPtr frame;
     Info info;
     {
@@ -113,16 +141,73 @@ struct SoftwareRegistration::Impl {
       frame = latest;
       info = latest_info;
     }
-    if (!frame || !color.width) throw std::runtime_error("Waiting for depth and UVC camera info");
-    if (frame == processed) return;
+    if (!frame) throw std::runtime_error("Waiting for native depth");
+    if (frame == prepared) return;
     validate(info);
-    validate(color);
     if (frame->encoding != "16UC1" || frame->is_bigendian ||
         frame->width != info.width || frame->height != info.height ||
         frame->step < frame->width * 2 || frame->data.size() < frame->height * frame->step ||
         frame->header.frame_id != info.header.frame_id)
       throw std::runtime_error("Expected native 16UC1 depth matching CameraInfo");
 
+    native_z.resize(size_t(info.width) * info.height);
+    for (unsigned row = 0; row < info.height; ++row) {
+      const auto* line = frame->data.data() + row * frame->step;
+      for (unsigned col = 0; col < info.width; ++col) {
+        uint16_t mm;
+        std::memcpy(&mm, line + 2 * col, sizeof(mm));
+        native_z[row * info.width + col] = range[mm];
+      }
+    }
+    native_info = info;
+    native_info.header = frame->header;
+    prepared = frame;
+  }
+
+  void publishCorrected() {
+    const bool raw = corrected->get_subscription_count();
+    const bool rect = rectified->get_subscription_count();
+    if (!raw && !rect && !corrected_info->get_subscription_count() &&
+        !rectified_info->get_subscription_count()) return;
+    prepareDepth();
+    const auto& info = native_info;
+    if (last_corrected == info.header.stamp) return;
+    if (raw || corrected_info->get_subscription_count()) corrected_info->publish(info);
+    if (raw) corrected->publish(depthImage(info, native_z));
+    if (rect || rectified_info->get_subscription_count()) {
+      // Remove only lens distortion. Stereo R/P would rotate into another view.
+      Info pinhole = info;
+      pinhole.d.assign(5, 0.);
+      pinhole.r = {1,0,0, 0,1,0, 0,0,1};
+      const auto& k = info.k;
+      pinhole.p = {k[0],k[1],k[2],0, k[3],k[4],k[5],0, 0,0,1,0};
+      rectified_info->publish(pinhole);
+      if (rect) {
+        const cv::Size size(info.width, info.height);
+        if (map.size() != size || map_info.k != k || map_info.d != info.d) {
+          cv::Matx33d camera(k.data());
+          cv::Mat coords, unused;
+          cv::initUndistortRectifyMap(camera, info.d, cv::Mat(), camera, size,
+                                      CV_32FC2, coords, unused);
+          cv::convertMaps(coords, unused, map, unused, CV_16SC2, true);
+          map_info = info;
+        }
+        // Never blend foreground and background at depth discontinuities.
+        rect_z.resize(native_z.size());
+        cv::Mat src(size, CV_32FC1, native_z.data()), dst(size, CV_32FC1, rect_z.data());
+        cv::remap(src, dst, map, cv::Mat(), cv::INTER_NEAREST, cv::BORDER_CONSTANT);
+        rectified->publish(depthImage(pinhole, rect_z));
+      }
+    }
+    last_corrected = info.header.stamp;
+  }
+
+  void project() {
+    prepareDepth();
+    if (!color.width) throw std::runtime_error("Waiting for UVC camera info");
+    if (prepared == processed) return;
+    validate(color);
+    const auto& info = native_info;
     const auto tf = buffer.lookupTransform(color.header.frame_id, info.header.frame_id,
                                            tf2::TimePointZero).transform;
     const auto& q = tf.rotation;
@@ -135,7 +220,6 @@ struct SoftwareRegistration::Impl {
     depth = info;
     rgb = color;
     rgb.header.stamp = depth.header.stamp;
-    native_z.resize(rays.size());
     transformed.resize(rays.size());
     registered_z.assign(rgb.width * rgb.height, 0.f);
     source.assign(registered_z.size(), -1);
@@ -143,16 +227,10 @@ struct SoftwareRegistration::Impl {
     std::copy(rgb.d.begin(), rgb.d.end(), d.begin());
     const auto& k = rgb.k;
     for (unsigned row = 0; row < depth.height; ++row) {
-      const auto* line = frame->data.data() + row * frame->step;
       for (unsigned col = 0; col < depth.width; ++col) {
         const auto i = row * depth.width + col;
-        uint16_t mm;
-        std::memcpy(&mm, line + 2 * col, sizeof(mm));
-        float m = mm * .001f;
-        const float weight = std::clamp((m - .80f) / .30f, 0.f, 1.f);
-        m /= 1.f + weight * (scale + offset * std::min(m, 2.70f) - 1.f);
-        native_z[i] = m;
-        if (!mm) continue;
+        const float m = native_z[i];
+        if (!m) continue;
         const auto& ray = rays[i];
         const auto p = rotation * cv::Vec3f(ray.x * m, ray.y * m, m) + t;
         if (p[2] <= .01f) continue;
@@ -168,7 +246,7 @@ struct SoftwareRegistration::Impl {
         transformed[i] = p;
       }
     }
-    processed = frame;
+    processed = prepared;
   }
 
   void lookup(const PickDepth::Request& req, PickDepth::Response& res) const {
@@ -215,7 +293,16 @@ struct SoftwareRegistration::Impl {
   rclcpp::Node& node;
   tf2_ros::Buffer buffer;
   tf2_ros::TransformListener listener;
-  float scale, offset, dx, dy;
+  float dx, dy;
+  std::array<float, 65536> range;
+  Image::ConstSharedPtr prepared;
+  Info native_info, map_info;
+  cv::Mat map;
+  std::vector<float> rect_z;
+  builtin_interfaces::msg::Time last_corrected;
+  rclcpp::Publisher<Image>::SharedPtr corrected, rectified;
+  rclcpp::Publisher<Info>::SharedPtr corrected_info, rectified_info;
+  rclcpp::TimerBase::SharedPtr corrected_timer;
   std::mutex mutex;
   Image::ConstSharedPtr latest, processed;
   Info latest_info, color, depth, rgb;
